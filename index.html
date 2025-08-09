@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Space Invaders</title>
+<style>
+  body {
+    margin: 0;
+    background: black;
+    color: white;
+    font-family: Arial, sans-serif;
+    overflow: hidden;
+  }
+  #gameCanvas {
+    background: black;
+    display: block;
+    margin: 0 auto;
+  }
+  #hud {
+    position: absolute;
+    top: 10px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 18px;
+    pointer-events: none;
+  }
+  #controls {
+    position: absolute;
+    bottom: 10px;
+    left: 0;
+    right: 0;
+    text-align: center;
+  }
+  .ctrl-btn {
+    display: inline-block;
+    background: rgba(255,255,255,0.2);
+    border: 1px solid rgba(255,255,255,0.4);
+    color: white;
+    padding: 10px 20px;
+    margin: 0 5px;
+    border-radius: 8px;
+    font-size: 18px;
+    user-select: none;
+  }
+  #pauseBtn {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    background: rgba(255,255,255,0.2);
+    border: 1px solid rgba(255,255,255,0.4);
+    color: white;
+    padding: 6px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas" width="480" height="640"></canvas>
+<div id="hud">Score: <span id="score">0</span> | Lives: <span id="lives">3</span></div>
+<button id="pauseBtn">Pause</button>
+<div id="controls">
+  <div id="leftBtn" class="ctrl-btn">←</div>
+  <div id="fireBtn" class="ctrl-btn">Fire</div>
+  <div id="rightBtn" class="ctrl-btn">→</div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+  const pauseBtn = document.getElementById('pauseBtn');
+  let width = canvas.width;
+  let height = canvas.height;
+
+  // Player
+  class Player {
+    constructor() {
+      this.w = 40;
+      this.h = 20;
+      this.x = (width - this.w) / 2;
+      this.y = height - this.h - 30;
+      this.speed = 5;
+      this.color = 'cyan';
+      this.isMovingLeft = false;
+      this.isMovingRight = false;
+    }
+    move() {
+      if (this.isMovingLeft) this.x -= this.speed;
+      if (this.isMovingRight) this.x += this.speed;
+      // Boundaries
+      this.x = Math.max(0, Math.min(width - this.w, this.x));
+    }
+    draw() {
+      ctx.fillStyle = this.color;
+      // simple triangular spaceship
+      ctx.beginPath();
+      ctx.moveTo(this.x + this.w/2, this.y);
+      ctx.lineTo(this.x, this.y + this.h);
+      ctx.lineTo(this.x + this.w, this.y + this.h);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Bullet
+  class Bullet {
+    constructor(x, y, vy, color = 'white', fromEnemy = false) {
+      this.x = x;
+      this.y = y;
+      this.vy = vy;
+      this.w = 4;
+      this.h = 10;
+      this.color = color;
+      this.fromEnemy = fromEnemy;
+      this.active = true;
+    }
+    update() {
+      this.y += this.vy;
+      if (this.y < -this.h || this.y > height + this.h) {
+        this.active = false;
+      }
+    }
+    draw() {
+      ctx.fillStyle = this.color;
+      ctx.fillRect(this.x - this.w/2, this.y, this.w, this.h);
+    }
+  }
+
+  // Invader
+  class Invader {
+    constructor(x, y) {
+      this.w = 30;
+      this.h = 20;
+      this.x = x;
+      this.y = y;
+      this.alive = true;
+    }
+    draw() {
+      if (!this.alive) return;
+      ctx.fillStyle = 'lime';
+      ctx.fillRect(this.x, this.y, this.w, this.h);
+      // simple eyes
+      ctx.fillStyle = 'black';
+      ctx.fillRect(this.x + 6, this.y + 5, 4, 4);
+      ctx.fillRect(this.x + this.w - 10, this.y + 5, 4, 4);
+    }
+  }
+
+  // Game variables
+  let player = new Player();
+  let bullets = [];
+  let enemyBullets = [];
+  let invaders = [];
+  let invaderDx = 1.2;
+  let frameCount = 0;
+  let score = 0;
+  let lives = 3;
+  let paused = false;
+  let gameOver = false;
+  let audioCtx;
+
+  // Setup invader grid
+  function setupInvaders() {
+    invaders = [];
+    const rows = 5;
+    const cols = 10;
+    const hSpacing = 10;
+    const vSpacing = 10;
+    const startX = 20;
+    const startY = 60;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = startX + c * (30 + hSpacing);
+        const y = startY + r * (20 + vSpacing);
+        invaders.push(new Invader(x, y));
+      }
+    }
+  }
+  setupInvaders();
+
+  function resetGame() {
+    player = new Player();
+    bullets = [];
+    enemyBullets = [];
+    score = 0;
+    lives = 3;
+    paused = false;
+    gameOver = false;
+    setupInvaders();
+    scoreEl.textContent = score;
+    livesEl.textContent = lives;
+    pauseBtn.textContent = 'Pause';
+  }
+
+  // Sound effects
+  function beep(freq, duration) {
+    if (!audioCtx) {
+      try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+      catch (e) { return; }
+    }
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.frequency.value = freq;
+    osc.type = 'square';
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration / 1000);
+    gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration / 1000);
+  }
+
+  // Enemy bullet spawn
+  function spawnEnemyBullet() {
+    // choose a random bottom-most invader column to shoot
+    let cols = {};
+    invaders.forEach(inv => {
+      if (inv.alive) {
+        const col = Math.floor(inv.x / (30 + 10));
+        cols[col] = inv;
+      }
+    });
+    const keys = Object.keys(cols);
+    if (keys.length === 0) return;
+    const randCol = keys[Math.floor(Math.random() * keys.length)];
+    const shooter = cols[randCol];
+    const bullet = new Bullet(shooter.x + shooter.w / 2, shooter.y + shooter.h, 2, 'red', true);
+    enemyBullets.push(bullet);
+  }
+
+  // Collision detection
+  function isColliding(a, b) {
+    return !(b.x > a.x + a.w ||
+             b.x + b.w < a.x ||
+             b.y > a.y + a.h ||
+             b.y + b.h < a.y);
+  }
+
+  // Game loop
+  function update() {
+    if (paused || gameOver) return;
+
+    frameCount++;
+    // Move player
+    player.move();
+
+    // Move bullets
+    bullets.forEach(b => b.update());
+    enemyBullets.forEach(b => b.update());
+
+    // Remove inactive bullets
+    bullets = bullets.filter(b => b.active);
+    enemyBullets = enemyBullets.filter(b => b.active);
+
+    // Handle invader movement
+    let hitEdge = false;
+    invaders.forEach(inv => {
+      if (!inv.alive) return;
+      inv.x += invaderDx;
+      // check horizontal edges
+      if (inv.x < 10 || inv.x + inv.w > width - 10) {
+        hitEdge = true;
+      }
+    });
+    if (hitEdge) {
+      invaderDx *= -1;
+      invaders.forEach(inv => { inv.y += 20; });
+    }
+
+    // Enemy bullet spawn frequency
+    if (frameCount % 100 === 0) {
+      spawnEnemyBullet();
+    }
+
+    // Bullet collisions: player bullets hit invaders
+    bullets.forEach(bul => {
+      invaders.forEach(inv => {
+        if (inv.alive && isColliding({x: bul.x - bul.w/2, y: bul.y, w: bul.w, h: bul.h}, inv)) {
+          inv.alive = false;
+          bul.active = false;
+          score += 10;
+          scoreEl.textContent = score;
+          beep(600, 100);
+        }
+      });
+    });
+
+    // Player hit detection
+    enemyBullets.forEach(b => {
+      if (isColliding({x: b.x - b.w/2, y: b.y, w: b.w, h: b.h}, player)) {
+        b.active = false;
+        lives--;
+        livesEl.textContent = lives;
+        beep(200, 200);
+        if (lives <= 0) {
+          gameOver = true;
+        }
+      }
+    });
+    // Invader reaching bottom
+    invaders.forEach(inv => {
+      if (inv.alive && inv.y + inv.h >= player.y) {
+        gameOver = true;
+      }
+    });
+
+    // Reset if all invaders dead
+    if (invaders.every(inv => !inv.alive)) {
+      setupInvaders();
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, width, height);
+
+    // Draw player
+    player.draw();
+
+    // Draw invaders
+    invaders.forEach(inv => inv.draw());
+
+    // Draw bullets
+    bullets.forEach(b => b.draw());
+    enemyBullets.forEach(b => b.draw());
+
+    if (paused) {
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0,0,width,height);
+      ctx.fillStyle = 'white';
+      ctx.font = '24px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Paused', width/2, height/2);
+    }
+    if (gameOver) {
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0,0,width,height);
+      ctx.fillStyle = 'white';
+      ctx.font = '24px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over', width/2, height/2 - 20);
+      ctx.font = '18px Arial';
+      ctx.fillText('Press R to Restart', width/2, height/2 + 20);
+    }
+  }
+
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Controls
+  window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') player.isMovingLeft = true;
+    if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') player.isMovingRight = true;
+    if (e.key === ' ' || e.code === 'Space') {
+      // shoot bullet
+      if (!paused && !gameOver) {
+        bullets.push(new Bullet(player.x + player.w/2, player.y, -5));
+        beep(400, 100);
+      }
+    }
+    if (e.key.toLowerCase() === 'p') {
+      paused = !paused;
+      pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+    }
+    if (e.key.toLowerCase() === 'r' && gameOver) {
+      resetGame();
+    }
+  });
+  window.addEventListener('keyup', e => {
+    if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') player.isMovingLeft = false;
+    if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') player.isMovingRight = false;
+  });
+
+  // Mobile controls
+  function handleDown(control) {
+    if (control === 'left') player.isMovingLeft = true;
+    if (control === 'right') player.isMovingRight = true;
+    if (control === 'fire' && !paused && !gameOver) {
+      bullets.push(new Bullet(player.x + player.w/2, player.y, -5));
+      beep(400, 100);
+    }
+  }
+  function handleUp(control) {
+    if (control === 'left') player.isMovingLeft = false;
+    if (control === 'right') player.isMovingRight = false;
+  }
+  document.getElementById('leftBtn').addEventListener('touchstart', e => { e.preventDefault(); handleDown('left'); });
+  document.getElementById('leftBtn').addEventListener('mousedown', () => handleDown('left'));
+  document.getElementById('leftBtn').addEventListener('touchend', e => { e.preventDefault(); handleUp('left'); });
+  document.getElementById('leftBtn').addEventListener('mouseup', () => handleUp('left'));
+
+  document.getElementById('rightBtn').addEventListener('touchstart', e => { e.preventDefault(); handleDown('right'); });
+  document.getElementById('rightBtn').addEventListener('mousedown', () => handleDown('right'));
+  document.getElementById('rightBtn').addEventListener('touchend', e => { e.preventDefault(); handleUp('right'); });
+  document.getElementById('rightBtn').addEventListener('mouseup', () => handleUp('right'));
+
+  document.getElementById('fireBtn').addEventListener('touchstart', e => { e.preventDefault(); handleDown('fire'); });
+  document.getElementById('fireBtn').addEventListener('mousedown', () => handleDown('fire'));
+
+  // Pause button
+  pauseBtn.addEventListener('click', () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+  });
+})();
+</script>
+</body>
+</html>
